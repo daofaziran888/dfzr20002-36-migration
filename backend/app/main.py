@@ -10,9 +10,14 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.routers import ROUTERS
+from app.services import exhibition
 from app.store import store
 
 app = FastAPI(title="会展布展协作平台", version="1.0.0")
+
+# 新版上线前已完成导视点位 v1.0 → v2 的迁移；启动时再跑一次幂等迁移，
+# 保证老部署里的 v1 记录也能补齐场馆/点位字段并保留旧点位文本。
+SIGNAGE_MIGRATION = exhibition.migrate_signage_points()
 
 app.add_middleware(
     CORSMiddleware,
@@ -24,8 +29,17 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health() -> dict[str, object]:
-    """健康检查：确认服务已经监听、示例数据已经就绪。"""
-    return {"ok": True, "app": settings.app_name, "modules": len(store.module_names())}
+    """健康检查：确认服务已经监听、示例数据已经就绪、导视点位已到 v2。"""
+    return {
+        "ok": True,
+        "app": settings.app_name,
+        "modules": len(store.module_names()),
+        "signage_point_version": exhibition.SIGNAGE_POINT_VERSION,
+        "signage_pending_owner": sum(
+            1 for row in store.rows("signage")
+            if str(row.get("归属状态", "")) != "已核对"
+        ),
+    }
 
 
 @app.get("/api/overview")

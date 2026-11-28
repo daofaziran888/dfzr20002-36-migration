@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from app.services import exhibition
 
@@ -177,6 +178,120 @@ def handover_schedule(handover_id: int) -> dict:
 def cross_snapshot(booth_no: str) -> dict:
     """展位跨模块全局快照。"""
     result = exhibition.cross_module_snapshot(booth_no)
+    if not result["ok"]:
+        raise HTTPException(status_code=404, detail=result["reason"])
+    return result
+
+# ---------- 导视点位 v2 迁移与应急换向 ----------
+
+
+class PointOwnershipPayload(BaseModel):
+    venue_name: str = ""
+    point_name: str = ""
+
+
+class RedirectPayload(BaseModel):
+    incident_id: int | str
+    signage_id: int | None = None
+    signage_reg_no: str = ""
+    venue_name: str = ""
+    point_name: str = ""
+    original_install_no: str = ""
+    direction: str = "反向"
+    temporary: bool = True
+
+
+class InstallContinuePayload(BaseModel):
+    direction: str = ""
+
+
+@exhibition_router.post("/signage/migrate")
+def migrate_signage_points(dry_run: bool = False) -> dict:
+    """把 v1.0 导视记录迁移到 v2 点位，保留旧点位文本并列出待补归属旧牌。"""
+    return exhibition.migrate_signage_points(dry_run=dry_run)
+
+
+@exhibition_router.get("/signage/point-receipt")
+def signage_point_receipt(venue_name: str = "", point_name: str = "") -> dict:
+    """场馆点位回执：明确归属场馆、点位登记编号和旧点位文本。"""
+    result = exhibition.signage_point_receipt(venue_name, point_name)
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["reason"])
+    return result
+
+
+@exhibition_router.get("/signage/legacy-receipt/{reg_no}")
+def signage_legacy_receipt(reg_no: str) -> dict:
+    """旧安装/导视登记编号回执：交接示例和原安装回执都能反查到旧点位文本。"""
+    result = exhibition.signage_legacy_receipt(reg_no)
+    if not result["ok"]:
+        raise HTTPException(status_code=404, detail=result["reason"])
+    return result
+
+
+@exhibition_router.post("/signage/{signage_id}/ownership")
+def confirm_signage_ownership(signage_id: int, payload: PointOwnershipPayload) -> dict:
+    """补归属：归属未核对的旧牌核对后才能被事故单/应急换向引用。"""
+    result = exhibition.confirm_point_ownership(
+        signage_id, payload.venue_name, payload.point_name)
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["reason"])
+    return result
+
+
+@exhibition_router.post("/signage/redirect")
+def create_signage_redirect(payload: RedirectPayload) -> dict:
+    """事故单发起应急换向：必须关联原安装单号并精确落到一块牌。"""
+    result = exhibition.create_emergency_redirect(
+        payload.incident_id,
+        signage_id=payload.signage_id,
+        venue_name=payload.venue_name,
+        point_name=payload.point_name,
+        original_install_no=payload.original_install_no,
+        direction=payload.direction,
+        temporary=payload.temporary,
+        signage_reg_no=payload.signage_reg_no,
+    )
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result)
+    return result
+
+
+@exhibition_router.post("/signage/redirect/{redirect_id}/revoke")
+def revoke_signage_redirect(redirect_id: int) -> dict:
+    """撤销临时换向：只恢复绑定的那块牌，另一馆同名点位不受影响。"""
+    result = exhibition.revoke_redirect(redirect_id)
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["reason"])
+    return result
+
+
+@exhibition_router.post("/signage/install/{install_id}/continue")
+def continue_signage_install(install_id: int, payload: InstallContinuePayload | None = None) -> dict:
+    """从旧安装单续办：确认旧单并落 v2 安装单，只作用于本单点位。"""
+    direction = payload.direction if payload else ""
+    result = exhibition.continue_signage_install(install_id, direction=direction)
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result)
+    return result
+
+
+@exhibition_router.get("/signage/deploy-receipt")
+def signage_deploy_receipt() -> dict:
+    """部署 v2 交接收口：已迁移牌、待补归属旧牌、安装单和换向单。"""
+    return exhibition.signage_deploy_receipt()
+
+
+@exhibition_router.get("/signage/audit")
+def signage_change_audit() -> dict:
+    """部署后续办核对：实际改了哪块牌、哪张旧单还待补归属。"""
+    return exhibition.signage_change_audit()
+
+
+@exhibition_router.get("/signage/incident/{incident_id}/receipt")
+def incident_signage_receipt(incident_id: int) -> dict:
+    """事故单续办回执：换向落到哪块牌、原安装单和待补归属项。"""
+    result = exhibition.incident_signage_receipt(incident_id)
     if not result["ok"]:
         raise HTTPException(status_code=404, detail=result["reason"])
     return result
